@@ -2880,7 +2880,7 @@ async def cors(request, handler):
             log.exception("API error: %s", e)
             resp = web.json_response({"error": "server error"}, status=500)
     resp.headers["Access-Control-Allow-Origin"] = "*"
-    resp.headers["Access-Control-Allow-Headers"] = "Content-Type, X-Init-Data, X-Platform"
+    resp.headers["Access-Control-Allow-Headers"] = "Content-Type, X-Init-Data, X-Platform, X-Admin-Token"
     resp.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
     return resp
 
@@ -2955,6 +2955,7 @@ async def me_payload(u) -> dict:
                      **db.partner_stats(u["id"])} if u["partner_pct"] else None),
         "trial_available": bool(TRIAL_DAYS and not u["trial_used"] and not active),
         "trial_days": trial_days_for(u),
+        "is_admin": u["id"] in ADMIN_IDS,
         "devices": DEVICES,
         "plans": [{"key": k, "name": n, "stars": s, "rub": RUB_PRICES[k], "days": d,
                    "stars_now": price_for(k, u["id"])[0], "rub_now": price_for(k, u["id"])[1]} for k, (n, s, d) in PLANS.items()],
@@ -3041,6 +3042,137 @@ async def api_trial(request):
     db.mark(u["id"], "trial_used")
     await add_days(u["id"], trial_days_for(u))
     return web.json_response(await me_payload(db.get_user(u["id"])))
+
+
+# ---------------- админка в мини-апке ----------------
+_ADMIN_SECRET = hashlib.sha256(("kluxvpn-admin:" + BOT_TOKEN).encode()).digest()
+_app_admin_fails: dict[int, list[float]] = {}
+
+
+def _admin_sig(uid: int, exp: int) -> str:
+    return hmac.new(_ADMIN_SECRET, f"{uid}.{exp}".encode(), hashlib.sha256).hexdigest()[:40]
+
+
+def _json_err(cls, msg: str):
+    return cls(text=json.dumps({"error": msg}, ensure_ascii=False), content_type="application/json")
+
+
+def api_admin(request):
+    """Только для админов: подпись Telegram + (если задан пароль) токен входа на 30 дней."""
+    u = api_user(request)
+    if u["id"] not in ADMIN_IDS:
+        raise _json_err(web.HTTPForbidden, "not admin")
+    if ADMIN_PASSWORD:
+        tok = request.headers.get("X-Admin-Token", "")
+        try:
+            uid_s, exp_s, sig = tok.split(".")
+            ok = (int(uid_s) == u["id"] and int(exp_s) > time.time()
+                  and hmac.compare_digest(sig, _admin_sig(int(uid_s), int(exp_s))))
+        except Exception:
+            ok = False
+        if not ok:
+            raise _json_err(web.HTTPUnauthorized, "need login")
+    return u
+
+
+async def api_admin_login(request):
+    u = api_user(request)
+    if u["id"] not in ADMIN_IDS:
+        return web.json_response({"error": "not admin"}, status=403)
+    fails = [t for t in _app_admin_fails.get(u["id"], []) if t > time.time() - 3600]
+    if len(fails) >= 5:
+        return web.json_response({"error": "Слишком много попыток, попробуй через час"}, status=429)
+    body = await request.json()
+    if ADMIN_PASSWORD and not hmac.compare_digest(str(body.get("password", "")).strip(), ADMIN_PASSWORD):
+        fails.append(time.time()); _app_admin_fails[u["id"]] = fails
+        return web.json_response({"error": "Неверный пароль"}, status=401)
+    _app_admin_fails.pop(u["id"], None)
+    exp = int(time.time()) + 30 * 86400
+    return web.json_response({"token": f"{u['id']}.{exp}.{_admin_sig(u['id'], exp)}"})
+
+
+def _user_row(r) -> dict:
+    d = dict(r)
+    t = time.time()
+    return {
+        "id": d["id"], "username": d.get("username") or "", "name": d.get("name") or "",
+        "active": (d.get("expires_at") or 0) > t,
+        "expires_text": fmt_date(d["expires_at"]) if d.get("expires_at") else "",
+        "trial": bool(d.get("trial_used")), "pays": d.get("pays", 0) or 0,
+        "stars": d.get("stars_sum", 0) or 0, "rub": d.get("rub_sum", 0) or 0,
+        "invited": d.get("invited_cnt", 0) or 0, "source": d.get("source") or ("ref" if d.get("referrer") else ""),
+        "created_text": fmt_date(d["created_at"]) if d.get("created_at") else "",
+        "platform": d.get("platform") or "",
+    }
+
+
+async def api_admin_summary(request):
+    api_admin(request)
+    s = db.stats()
+    counts = {k: db.count_users(k) for k in ("all", "active", "new", "paid", "trial", "expired", "none")}
+    names = {"—": "без метки", "ref": "от друзей", "promo": "промо/подарок"}
+    sources = [{"src": names.get(r["src"], r["src"]), "users": r["users"] or 0, "trials": r["trials"] or 0,
+                "paid": r["paid"] or 0, "money": (r["rub"] or 0) + round((r["stars"] or 0) * STAR_RUB)}
+               for r in db.source_stats()]
+    servers = [{"name": x.name, "ok": SERVER_STATUS.get(x.name, {}).get("ok", True),
+                "ms": SERVER_STATUS.get(x.name, {}).get("ms", 0), "err": SERVER_STATUS.get(x.name, {}).get("err", "")}
+               for x in all_servers()]
+    pays = [{"user": p["user_id"], "who": ("@" + p["username"]) if p["username"] else (p["name"] or str(p["user_id"])),
+             "plan": p["plan"], "amount": p["amount"], "cur": "⭐" if p["currency"] == "XTR" else ("₽" if p["currency"] == "RUB" else p["currency"]),
+             "at": fmt_date(p["created_at"]), "refunded": bool(p["refunded"])} for p in db.last_payments(10)]
+    return web.json_response({
+        "stats": dict(s), "counts": counts, "sources": sources, "servers": servers, "payments": pays,
+        "bot": MAIN_USERNAME, "trial_days": TRIAL_DAYS, "funnel": FUNNEL, "star_rub": STAR_RUB,
+    })
+
+
+async def api_admin_users(request):
+    api_admin(request)
+    q = (request.query.get("q") or "").strip()
+    flt = request.query.get("flt") or "all"
+    rows = db.search_users(q, 30) if q else db.list_users(flt, 0, 30)
+    return web.json_response({"users": [_user_row(r) for r in rows]})
+
+
+async def api_admin_user(request):
+    api_admin(request)
+    try:
+        uid = int(request.query.get("id", ""))
+    except ValueError:
+        return web.json_response({"error": "bad id"}, status=400)
+    r = db.user_full(uid)
+    if not r:
+        return web.json_response({"error": "Пользователь не найден"}, status=404)
+    d = _user_row(r)
+    d["referrer"] = r["referrer"]
+    d["pay_list"] = [{"plan": p["plan"], "amount": p["amount"], "cur": "⭐" if p["currency"] == "XTR" else "₽",
+                      "at": fmt_date(p["created_at"]), "refunded": bool(p["refunded"])} for p in db.user_payments(uid, 10)]
+    return web.json_response(d)
+
+
+async def api_admin_give(request):
+    admin = api_admin(request)
+    body = await request.json()
+    try:
+        uid, days = int(body.get("id")), int(body.get("days"))
+    except (TypeError, ValueError):
+        return web.json_response({"error": "bad params"}, status=400)
+    if not -3650 <= days <= 3650 or days == 0:
+        return web.json_response({"error": "Дней должно быть от 1 до 3650"}, status=400)
+    if not db.get_user(uid):
+        return web.json_response({"error": "Пользователь не найден"}, status=404)
+    ok, link = await add_days(uid, days)
+    u = db.get_user(uid)
+    log.info("🛠 Админ %s (мини-апка): %+d дн. пользователю %s", admin["id"], days, uid)
+    if days > 0:
+        try:
+            msg = f"🎁 Тебе начислено <b>+{days} дн.</b> KluxVPN! Подписка до {fmt_date(u['expires_at'])}"
+            if link:
+                msg += f"\n\n🔑 Ключ:\n<code>{esc(link)}</code>"
+            await send_screen(uid, "success", msg)
+        except Exception:
+            pass
+    return web.json_response({"ok": ok, "user": _user_row(db.user_full(uid))})
 
 
 # ---------------- мини-игра «Взлом сервера» ----------------
@@ -3286,6 +3418,11 @@ def make_app() -> web.Application:
     app.router.add_post("/api/payout", api_payout)
     app.router.add_post("/api/invoice", api_invoice)
     app.router.add_post("/api/trial", api_trial)
+    app.router.add_post("/api/admin/login", api_admin_login)
+    app.router.add_get("/api/admin/summary", api_admin_summary)
+    app.router.add_get("/api/admin/users", api_admin_users)
+    app.router.add_get("/api/admin/user", api_admin_user)
+    app.router.add_post("/api/admin/give", api_admin_give)
     app.router.add_post("/api/game/start", api_game_start)
     app.router.add_post("/api/game/finish", api_game_finish)
     app.router.add_post("/api/wheel/spin", api_wheel_spin)

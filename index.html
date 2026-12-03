@@ -177,6 +177,28 @@ h2{font:700 24px Unbounded,sans-serif;letter-spacing:-.5px;margin:14px 0 4px}
 .ref input{flex:1;min-width:0;background:rgba(0,0,0,.5);border:1px solid var(--line2);border-radius:14px;color:#ffcf9f;padding:12px;font:600 12.5px Manrope}
 .ref button{border:none;border-radius:14px;padding:0 16px;background:var(--grad);color:#1a0800;font:800 13px Manrope;cursor:pointer}
 .kv{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.adm-top{display:flex;align-items:center;gap:10px;margin-top:6px}
+.adm-back{background:var(--glass2);border:1px solid var(--line2);color:var(--text);border-radius:14px;padding:9px 13px;font:700 14px Manrope;cursor:pointer}
+.adm-kv{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
+.adm-kv div{background:rgba(0,0,0,.35);border:1px solid var(--line);border-radius:14px;padding:10px}
+.adm-kv b{display:block;font:700 18px Unbounded;letter-spacing:-.5px}
+.adm-kv span{font-size:11px;color:var(--muted)}
+.adm-kv em{font-style:normal;font-size:11px;color:#7dffa8}
+.adm-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.adm-chip{background:rgba(0,0,0,.35);border:1px solid var(--line2);color:var(--text);border-radius:999px;padding:7px 11px;font:700 12px Manrope;cursor:pointer}
+.adm-chip.on{border-color:rgba(255,122,26,.6);color:#ffcf9f;background:rgba(255,122,26,.12)}
+.adm-li{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 0;border-top:1px solid var(--line);font-size:13px}
+.adm-li:first-of-type{border-top:none}
+.adm-li b{font-size:13.5px}
+.adm-li small{color:var(--muted);font-size:11.5px;display:block;margin-top:2px}
+.adm-li.click{cursor:pointer}
+.adm-dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;background:#3ddc84}
+.adm-dot.off{background:#ff4d4d}
+.adm-in{display:flex;gap:8px;margin-top:10px}
+.adm-in input{flex:1;min-width:0;background:rgba(0,0,0,.5);border:1px solid var(--line2);border-radius:14px;color:#fff;padding:12px;font:600 14px Manrope;outline:none}
+.adm-in button{background:var(--o2);border:none;border-radius:14px;color:#1a0800;font:800 14px Manrope;padding:0 16px;cursor:pointer}
+.adm-days{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:10px}
+.adm-days button{background:rgba(255,122,26,.12);border:1px solid rgba(255,122,26,.4);color:#ffcf9f;border-radius:14px;padding:12px 0;font:800 14px Manrope;cursor:pointer}
 .kv div{background:rgba(0,0,0,.35);border:1px solid var(--line);border-radius:16px;padding:12px}
 .kv b{display:block;font:700 22px Unbounded;letter-spacing:-.5px}
 .kv span{font-size:12px;color:var(--muted)}
@@ -594,6 +616,11 @@ nav button.active svg{transform:translateY(-1px) scale(1.08);filter:drop-shadow(
         <div><b id="bonusDays">0</b><span>Бонусных дней</span></div>
       </div>
     </div>
+    <div class="card" id="adminEntry" style="display:none">
+      <div class="row"><b class="sec-title">🛠 Админ-панель</b><span class="badge on">Только ты</span></div>
+      <div class="srv-sub" style="margin-top:6px">Статистика, источники, серверы, клиенты и выдача дней</div>
+      <button class="btn" id="admOpenBtn" style="margin-top:12px">Открыть админку</button>
+    </div>
     <div class="card">
       <b class="sec-title">Документы</b>
       <div class="docs">
@@ -603,6 +630,28 @@ nav button.active svg{transform:translateY(-1px) scale(1.08);filter:drop-shadow(
       <div class="srv-sub" id="supportInfo" style="margin-top:10px"></div>
     </div>
     <button class="btn ghost" id="support">💬 Поддержка</button>
+  </section>
+
+  <section class="screen" id="adminScr">
+    <div class="adm-top"><button class="adm-back" id="admBack">‹ Назад</button><h2 style="margin:0">Админка</h2>
+      <button class="adm-back" id="admRefresh" style="margin-left:auto">⟳</button></div>
+    <div class="card" id="admLogin" style="display:none;margin-top:14px">
+      <b class="sec-title">🔐 Вход</b>
+      <div class="srv-sub" style="margin-top:6px">Пароль админки — тот же, что в боте. Вход запоминается на 30 дней.</div>
+      <div class="adm-in"><input id="admPass" type="password" placeholder="Пароль"><button id="admLoginBtn">Войти</button></div>
+    </div>
+    <div id="admBody" style="display:none;margin-top:14px">
+      <div class="card"><b class="sec-title">📊 Сводка</b><div class="adm-kv" id="admStats" style="margin-top:10px"></div></div>
+      <div class="card"><b class="sec-title">👥 Клиенты</b>
+        <div class="adm-in"><input id="admQ" placeholder="ID, @ник или имя"><button id="admFind">Найти</button></div>
+        <div class="adm-chips" id="admFlt"></div>
+        <div id="admUsers" style="margin-top:6px"></div>
+      </div>
+      <div class="card"><b class="sec-title">💰 Последние оплаты</b><div id="admPays" style="margin-top:6px"></div></div>
+      <div class="card"><b class="sec-title">🎯 Источники</b><div id="admSrc" style="margin-top:6px"></div>
+        <div class="srv-sub" id="admSrcHelp" style="margin-top:8px"></div></div>
+      <div class="card"><b class="sec-title">🖥 Серверы</b><div id="admSrv" style="margin-top:6px"></div></div>
+    </div>
   </section>
 </div>
 
@@ -710,6 +759,7 @@ const usdtOf = stars => Math.round(stars * 0.0193 * 10) / 10;
 function splitFlag(name){ const m = name.match(/^(\p{Extended_Pictographic}|[\u{1F1E6}-\u{1F1FF}]{2})\s*(.*)$/u); return m ? [m[1], m[2]] : ['🌍', name]; }
 
 function render(){
+  $('#adminEntry').style.display = S.is_admin ? '' : 'none';
   const a = S.active;
   $('#subBadge').textContent = a ? 'Активна' : 'Нет подписки';
   $('#subBadge').classList.toggle('on', a);
@@ -1321,6 +1371,119 @@ $('#devBuy').onclick = () => {
     } catch(e){ loading(false); toast(e.message); }
   });
 };
+
+// ---------- админка (видна только админу) ----------
+const ADM = { token: (() => { try { return localStorage.getItem('kx_adm') || ''; } catch(e) { return ''; } })(), flt: 'all' };
+const hx = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+async function admApi(path, body){
+  const ctrl = new AbortController(); const tm = setTimeout(() => ctrl.abort(), 20000);
+  let r;
+  try {
+    r = await fetch(API + path, { method: body ? 'POST' : 'GET', signal: ctrl.signal,
+      headers: {'Content-Type':'application/json', 'X-Init-Data': tg.initData, 'X-Platform': tg.platform || '', 'X-Admin-Token': ADM.token},
+      body: body ? JSON.stringify(body) : undefined });
+  } catch(e) { throw new Error('нет связи с сервером'); } finally { clearTimeout(tm); }
+  const d = await r.json().catch(() => ({}));
+  if (r.status === 401 && d.error === 'need login') { admShowLogin(); throw new Error('need login'); }
+  if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+  return d;
+}
+function admShowLogin(){ $('#admLogin').style.display = ''; $('#admBody').style.display = 'none'; }
+function admOpen(){
+  document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
+  document.querySelectorAll('nav button').forEach(x => x.classList.remove('active'));
+  $('#adminScr').classList.add('active'); window.scrollTo(0,0); haptic(); admLoad();
+}
+$('#admOpenBtn').onclick = admOpen;
+$('#admBack').onclick = () => go('profile');
+$('#admRefresh').onclick = () => { haptic(); admLoad(); };
+$('#admLoginBtn').onclick = async () => {
+  try {
+    loading(true);
+    const d = await admApi('/api/admin/login', {password: $('#admPass').value});
+    ADM.token = d.token; try { localStorage.setItem('kx_adm', d.token); } catch(e) {}
+    $('#admPass').value = ''; loading(false); admLoad();
+  } catch(e) { loading(false); if (e.message !== 'need login') toast(e.message); }
+};
+$('#admPass').onkeydown = e => { if (e.key === 'Enter') $('#admLoginBtn').click(); };
+async function admLoad(){
+  if (!LIVE) return toast('Админка работает только внутри Telegram');
+  try {
+    loading(true);
+    const d = await admApi('/api/admin/summary');
+    loading(false);
+    $('#admLogin').style.display = 'none'; $('#admBody').style.display = '';
+    admRender(d); admUsers();
+  } catch(e) { loading(false); if (e.message !== 'need login') toast(e.message); }
+}
+function admRender(d){
+  const s = d.stats, c = d.counts;
+  const cell = (v, l, t) => `<div><b>${hx(v)}</b><span>${l}</span>${t ? `<em>${t}</em>` : ''}</div>`;
+  $('#admStats').innerHTML =
+    cell(fmtNum(s.users), 'Пользователей', s.users_today ? `+${s.users_today} за сутки` : '') +
+    cell(fmtNum(s.active), 'Активных', '') +
+    cell(fmtNum(s.trials), 'Взяли пробный', '') +
+    cell(fmtNum(s.payments), 'Оплат', '') +
+    cell(fmtNum(s.rub || 0) + ' ₽', 'Рублями', s.rub_today ? `+${fmtNum(s.rub_today)} за сутки` : '') +
+    cell(fmtNum(s.stars || 0) + ' ⭐', 'Звёздами', s.stars_today ? `+${fmtNum(s.stars_today)} за сутки` : '');
+  const F = [['all','Все'],['active','Активные'],['new','Новые'],['paid','Платили'],['trial','Пробный'],['expired','Кончилась'],['none','Без подписки']];
+  $('#admFlt').innerHTML = F.map(([k, n]) => `<button class="adm-chip ${ADM.flt === k ? 'on' : ''}" data-f="${k}">${n} ${c[k] ?? ''}</button>`).join('');
+  document.querySelectorAll('#admFlt .adm-chip').forEach(b => b.onclick = () => { ADM.flt = b.dataset.f; $('#admQ').value = ''; admRender(d); admUsers(); haptic(); });
+  $('#admPays').innerHTML = d.payments.length ? d.payments.map(p =>
+    `<div class="adm-li click" data-u="${p.user}"><div><b>${hx(p.who)}</b><small>${hx(p.plan)} · ${hx(p.at)}${p.refunded ? ' · возврат' : ''}</small></div><b>${fmtNum(p.amount)} ${hx(p.cur)}</b></div>`).join('')
+    : '<div class="srv-sub">Оплат пока нет</div>';
+  $('#admSrc').innerHTML = d.sources.length ? d.sources.map(x =>
+    `<div class="adm-li"><div><b>${hx(x.src)}</b><small>🎁 пробный ${x.trials} · 💰 оплатили ${x.paid} (${x.users ? Math.round(x.paid * 100 / x.users) : 0}%)</small></div><b>${x.users} 👤<small>≈${fmtNum(x.money)} ₽</small></b></div>`).join('')
+    : '<div class="srv-sub">Пока пусто</div>';
+  $('#admSrcHelp').innerHTML = d.bot ? `Метка: <b>t.me/${hx(d.bot)}?start=tiktok</b> — любое слово латиницей вместо tiktok` : '';
+  $('#admSrv').innerHTML = d.servers.length ? d.servers.map(x =>
+    `<div class="adm-li"><div><b><span class="adm-dot ${x.ok ? '' : 'off'}"></span>${hx(x.name)}</b>${x.ok ? '' : `<small>${hx(x.err)}</small>`}</div><span class="srv-sub">${x.ok ? (x.ms + ' мс') : 'не отвечает'}</span></div>`).join('')
+    : '<div class="srv-sub">Серверы не настроены</div>';
+  document.querySelectorAll('#admPays .adm-li').forEach(el => el.onclick = () => admUser(el.dataset.u));
+}
+async function admUsers(){
+  const q = $('#admQ').value.trim();
+  try {
+    const d = await admApi('/api/admin/users?' + new URLSearchParams(q ? {q} : {flt: ADM.flt}));
+    $('#admUsers').innerHTML = d.users.length ? d.users.map(u =>
+      `<div class="adm-li click" data-u="${u.id}"><div><b>${hx(u.name || u.username || u.id)}</b><small>${u.username ? '@' + hx(u.username) + ' · ' : ''}${u.id}${u.source ? ' · ' + hx(u.source) : ''}</small></div>
+       <span class="badge ${u.active ? 'on' : ''}">${u.active ? 'до ' + hx(u.expires_text) : (u.pays ? 'кончилась' : (u.trial ? 'пробный был' : 'нет'))}</span></div>`).join('')
+      : '<div class="srv-sub" style="margin-top:8px">Никого не нашёл</div>';
+    document.querySelectorAll('#admUsers .adm-li').forEach(el => el.onclick = () => admUser(el.dataset.u));
+  } catch(e) { if (e.message !== 'need login') toast(e.message); }
+}
+$('#admFind').onclick = () => { haptic(); admUsers(); };
+$('#admQ').onkeydown = e => { if (e.key === 'Enter') admUsers(); };
+async function admUser(id){
+  try {
+    loading(true); const u = await admApi('/api/admin/user?id=' + encodeURIComponent(id)); loading(false);
+    const pays = u.pay_list.length ? u.pay_list.map(p => `<div class="adm-li"><div>${hx(p.plan)}<small>${hx(p.at)}${p.refunded ? ' · возврат' : ''}</small></div><b>${fmtNum(p.amount)} ${p.cur}</b></div>`).join('') : '<div class="srv-sub">Оплат нет</div>';
+    openPay(`<h2>${hx(u.name || u.username || u.id)}</h2>
+      <div class="srv-sub">${u.username ? '@' + hx(u.username) + ' · ' : ''}ID ${u.id}${u.platform ? ' · ' + hx(u.platform) : ''}</div>
+      <div class="kv" style="margin-top:12px">
+        <div><b style="font-size:15px">${u.active ? 'до ' + hx(u.expires_text) : 'нет'}</b><span>Подписка</span></div>
+        <div><b style="font-size:15px">${u.pays} · ${fmtNum(u.rub)} ₽ · ${fmtNum(u.stars)} ⭐</b><span>Оплаты</span></div>
+        <div><b style="font-size:15px">${u.trial ? 'брал' : 'нет'}</b><span>Пробный</span></div>
+        <div><b style="font-size:15px">${u.invited}</b><span>Пригласил</span></div>
+      </div>
+      <div class="srv-sub" style="margin-top:10px">Пришёл: ${hx(u.created_text)}${u.source ? ' · источник: ' + hx(u.source) : ''}${u.referrer ? ' · от ' + u.referrer : ''}</div>
+      <b class="sec-title" style="display:block;margin-top:16px">🎁 Выдать дни</b>
+      <div class="adm-days"><button data-d="1">+1</button><button data-d="7">+7</button><button data-d="30">+30</button><button data-d="90">+90</button></div>
+      <div class="adm-in"><input id="admDays" type="number" placeholder="Своё число (можно −)"><button id="admGiveOwn">Выдать</button></div>
+      <b class="sec-title" style="display:block;margin-top:16px">💳 Оплаты</b><div style="margin-top:4px">${pays}</div>`);
+    const give = async days => {
+      days = parseInt(days, 10);
+      if (!days) return toast('Укажи число дней');
+      const ok = await new Promise(res => tg && tg.showConfirm ? tg.showConfirm(`${days > 0 ? 'Выдать' : 'Снять'} ${Math.abs(days)} дн. пользователю ${u.name || u.id}?`, res) : res(confirm('Точно?')));
+      if (!ok) return;
+      try { loading(true); const r = await admApi('/api/admin/give', {id: u.id, days}); loading(false);
+        toast(r.ok ? `Готово: подписка до ${r.user.expires_text}` : 'Дни записаны, но в панель не отправилось'); haptic('medium'); admUser(u.id); admUsers(); }
+      catch(e) { loading(false); toast(e.message); }
+    };
+    document.querySelectorAll('#payBody .adm-days button').forEach(b => b.onclick = () => give(b.dataset.d));
+    $('#admGiveOwn').onclick = () => give($('#admDays').value);
+  } catch(e) { loading(false); if (e.message !== 'need login') toast(e.message); }
+}
 
 // ---------- партнёрка ----------
 function renderPartner(){
