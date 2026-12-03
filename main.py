@@ -77,7 +77,7 @@ PORT = int(env("PORT", "8080"))
 
 TRIAL_DAYS = int(env("TRIAL_DAYS", "1"))
 REF_FRIEND_DAYS = int(env("REF_FRIEND_DAYS", "3"))     # сколько дней добавляем к пробному другу по реф-ссылке
-WINBACK_PCT = int(env("WINBACK_PCT", "20"))            # скидка в первом сообщении «вернись»
+WINBACK_PCT = int(env("WINBACK_PCT", "30"))            # скидка в первом сообщении «вернись»
 WINBACK2_PCT = int(env("WINBACK2_PCT", "30"))          # скидка в последнем сообщении
 FUNNEL = env("FUNNEL", "1") == "1"                     # 0 — выключить автосообщения дожима
 
@@ -2286,12 +2286,17 @@ def _buy_kb(text="🔥 Продлить со скидкой"):
 async def funnel_loop():
     """Автосообщения: не взял пробный / пробный кончается / подписка закончилась."""
     await asyncio.sleep(120)
+    for old in ("COMEBACK20", "COMEBACK25"):
+        if old != f"COMEBACK{WINBACK_PCT}":
+            db.upgrade_comeback(old, f"COMEBACK{WINBACK_PCT}", WINBACK_PCT)
+    if not db.promo_get(f"COMEBACK{WINBACK_PCT}"):
+        db.promo_create(f"COMEBACK{WINBACK_PCT}", "pct", WINBACK_PCT, note="авто: дожим")
     while True:
         if FUNNEL:
             try:
-                # 1) зашёл, но не взял пробный: через час, не старше 30 дней
+                # 1) зашёл, но не взял пробный: через час (если зашёл не больше 3 дней назад)
                 if TRIAL_DAYS:
-                    for u in db.funnel_idle(3600, 30 * 86400):
+                    for u in db.funnel_idle(3600, 3 * 86400):
                         db.funnel_mark(u["id"], db.F_IDLE)
                         try:
                             await send_screen(u["id"], "trial",
@@ -2302,6 +2307,24 @@ async def funnel_loop():
                         except Exception:
                             pass
                         await asyncio.sleep(0.1)
+                # 1б) за 3 дня так ничего и не взял — скидка на первую подписку + напоминание о пробном
+                for u in db.funnel_idle2(3 * 86400, 30 * 86400):
+                    db.funnel_mark(u["id"], db.F_IDLE2 | db.F_IDLE)
+                    ok = await give_winback_discount(u, WINBACK_PCT, 48)
+                    rows = []
+                    if ok:
+                        rows.append([InlineKeyboardButton(text=f"🎟 Купить со скидкой {WINBACK_PCT}%", callback_data="buy")])
+                    if TRIAL_DAYS:
+                        rows.append([InlineKeyboardButton(text=f"🎁 Или {trial_days_for(u)} дн. бесплатно", callback_data="trial")])
+                    try:
+                        await send_screen(u["id"], "plans",
+                            "🦊 <b>Клякс приберёг для тебя подарок</b>\n\n"
+                            + (f"Скидка <b>{WINBACK_PCT}%</b> на первую подписку KluxVPN — действует <b>48 часов</b>.\n" if ok else "")
+                            + "Быстрый VPN без ограничений: 6 стран, безлимит, ключ сразу после оплаты 👇",
+                            InlineKeyboardMarkup(inline_keyboard=rows) if rows else _buy_kb())
+                    except Exception:
+                        pass
+                    await asyncio.sleep(0.1)
                 # 2) последний день пробного
                 for u in db.funnel_trial_ending(24 * 3600):
                     db.funnel_mark(u["id"], db.F_TRIAL_END)

@@ -671,7 +671,7 @@ for col, typ in (("source", "TEXT"), ("funnel", "INTEGER DEFAULT 0"), ("promo_un
         pass
 
 # биты в users.funnel — какие сообщения дожима уже отправлены
-F_IDLE, F_TRIAL_END, F_WINBACK1, F_WINBACK2 = 1, 2, 4, 8
+F_IDLE, F_TRIAL_END, F_WINBACK1, F_WINBACK2, F_IDLE2 = 1, 2, 4, 8, 16
 
 
 def set_source(uid: int, source: str):
@@ -686,7 +686,7 @@ def funnel_mark(uid: int, bit: int):
 
 def funnel_reset_after_payment(uid: int):
     """После оплаты цикл «закончилась — вернись» может начаться заново."""
-    _conn.execute("UPDATE users SET funnel=COALESCE(funnel,0)&? WHERE id=?", (F_IDLE, uid))
+    _conn.execute("UPDATE users SET funnel=COALESCE(funnel,0)&? WHERE id=?", (F_IDLE | 16, uid))
     _conn.commit()
 
 
@@ -705,6 +705,22 @@ def funnel_idle(min_age: int, max_age: int):
         f"SELECT * FROM users WHERE trial_used=0 AND COALESCE(expires_at,0)=0 AND {_NO_PAY} "
         "AND created_at<? AND created_at>? AND (COALESCE(funnel,0)&?)=0",
         (t - min_age, t - max_age, F_IDLE)).fetchall()
+
+
+def funnel_idle2(min_age: int, max_age: int):
+    """Так и не взяли пробный и ничего не купили — второе напоминание, уже со скидкой."""
+    t = now()
+    return _conn.execute(
+        f"SELECT * FROM users WHERE trial_used=0 AND COALESCE(expires_at,0)=0 AND {_NO_PAY} "
+        "AND created_at<? AND created_at>? AND (COALESCE(funnel,0)&?)=0",
+        (t - min_age, t - max_age, F_IDLE2)).fetchall()
+
+
+def upgrade_comeback(old_code: str, new_code: str, pct: int):
+    """Действующие скидки из дожима поднимаем до новой величины."""
+    _conn.execute("UPDATE users SET promo_code=?, promo_pct=? WHERE promo_code=? AND promo_until>? AND promo_pct<?",
+                  (new_code, pct, old_code, now(), pct))
+    _conn.commit()
 
 
 def funnel_trial_ending(within: int):
