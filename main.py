@@ -333,40 +333,55 @@ async def notify_admin(text: str):
         log.warning("Не удалось написать админу: %s", e)
 
 
+LINK_TIMEOUT = float(env("LINK_TIMEOUT", "6"))  # сколько ждать одну панель, сек
+
+
 async def key_for(u) -> str | None:
     if not (u and u["uuid"] and xui.configured):
         return None
+    ck = (0, u["id"], u["uuid"])
+    if ck in _link_cache:
+        return _link_cache[ck]
     try:
-        return await xui.link(u["uuid"], u["id"], f"KluxVPN {SERVER_NAME}")
+        link = await asyncio.wait_for(xui.link(u["uuid"], u["id"], f"KluxVPN {SERVER_NAME}"), LINK_TIMEOUT)
+        if link:
+            _link_cache[ck] = link
+        return link
     except Exception as e:
-        log.error("Не удалось собрать ключ: %s", e)
+        log.error("Не удалось собрать ключ: %r", e)
         return None
 
 
 _link_cache: dict[tuple[int, int, str], str] = {}
+_link_fail: dict[int, float] = {}  # номер сервера -> когда он последний раз не ответил
 
 
 async def keys_for(u) -> list[tuple[str, str]]:
-    """[(название сервера, ключ)] по всем серверам."""
+    """[(название сервера, ключ)] по всем серверам. Панели опрашиваются параллельно,
+    медленный сервер ждём не дольше LINK_TIMEOUT, чтобы мини-апка не висела."""
     out = []
     if not (u and u["uuid"]):
         return out
-    main_key = await key_for(u)
-    if main_key:
-        out.append((xui.name, main_key))
-    for i, x in enumerate(EXTRA_SERVERS, start=1):
-        if not x.configured:
-            continue
+
+    async def extra(i, x):
         ck = (i, u["id"], u["uuid"])
-        if ck not in _link_cache:
-            try:
+        if ck not in _link_cache and time.time() - _link_fail.get(i, 0) > 300:
+            async def fetch():
                 cu = await x.get_uuid(u["id"])
                 if cu:
                     _link_cache[ck] = await x.link(cu, u["id"], f"KluxVPN {x.name}")
+            try:
+                await asyncio.wait_for(fetch(), LINK_TIMEOUT)
             except Exception as e:
-                log.warning("Ключ %s для %s: %s", x.name, u["id"], e)
-        if ck in _link_cache:
-            out.append((x.name, _link_cache[ck]))
+                _link_fail[i] = time.time()  # сервер не ответил — 5 минут его не ждём
+                log.warning("Ключ %s для %s: %r", x.name, u["id"], e)
+        return (x.name, _link_cache[ck]) if ck in _link_cache else None
+
+    jobs = [extra(i, x) for i, x in enumerate(EXTRA_SERVERS, start=1) if x.configured]
+    main_key, *rest = await asyncio.gather(key_for(u), *jobs)
+    if main_key:
+        out.append((xui.name, main_key))
+    out += [r for r in rest if r]
     return out
 
 
