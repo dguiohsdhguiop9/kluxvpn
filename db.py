@@ -660,3 +660,82 @@ def set_referrer_if_empty(uid: int, referrer: int) -> bool:
 def game_undo_round(uid: int, day: str):
     _conn.execute("UPDATE game_days SET rounds=MAX(0, rounds-1) WHERE user_id=? AND day=?", (uid, day))
     _conn.commit()
+
+
+# ================= v3: источники трафика, воронка дожима =================
+for col, typ in (("source", "TEXT"), ("funnel", "INTEGER DEFAULT 0"), ("promo_until", "INTEGER DEFAULT 0")):
+    try:
+        _conn.execute(f"ALTER TABLE users ADD COLUMN {col} {typ}")
+        _conn.commit()
+    except sqlite3.OperationalError:
+        pass
+
+# биты в users.funnel — какие сообщения дожима уже отправлены
+F_IDLE, F_TRIAL_END, F_WINBACK1, F_WINBACK2 = 1, 2, 4, 8
+
+
+def set_source(uid: int, source: str):
+    _conn.execute("UPDATE users SET source=? WHERE id=? AND (source IS NULL OR source='')", (source, uid))
+    _conn.commit()
+
+
+def funnel_mark(uid: int, bit: int):
+    _conn.execute("UPDATE users SET funnel=COALESCE(funnel,0)|? WHERE id=?", (bit, uid))
+    _conn.commit()
+
+
+def funnel_reset_after_payment(uid: int):
+    """После оплаты цикл «закончилась — вернись» может начаться заново."""
+    _conn.execute("UPDATE users SET funnel=COALESCE(funnel,0)&? WHERE id=?", (F_IDLE, uid))
+    _conn.commit()
+
+
+def set_promo_until(uid: int, ts: int):
+    _conn.execute("UPDATE users SET promo_until=? WHERE id=?", (ts, uid))
+    _conn.commit()
+
+
+_NO_PAY = "NOT EXISTS (SELECT 1 FROM payments p WHERE p.user_id=users.id AND p.refunded=0)"
+
+
+def funnel_idle(min_age: int, max_age: int):
+    """Зашли, но не взяли пробный и ничего не покупали."""
+    t = now()
+    return _conn.execute(
+        f"SELECT * FROM users WHERE trial_used=0 AND COALESCE(expires_at,0)=0 AND {_NO_PAY} "
+        "AND created_at<? AND created_at>? AND (COALESCE(funnel,0)&?)=0",
+        (t - min_age, t - max_age, F_IDLE)).fetchall()
+
+
+def funnel_trial_ending(within: int):
+    """Пробный кончается в ближайшие `within` секунд, оплат ещё не было."""
+    t = now()
+    return _conn.execute(
+        f"SELECT * FROM users WHERE trial_used=1 AND {_NO_PAY} AND expires_at>? AND expires_at<? "
+        "AND (COALESCE(funnel,0)&?)=0", (t, t + within, F_TRIAL_END)).fetchall()
+
+
+def funnel_expired(bit: int, after: int, before: int):
+    """Подписка (или пробный) закончилась между `before` и `after` секунд назад."""
+    t = now()
+    return _conn.execute(
+        "SELECT * FROM users WHERE expires_at>0 AND expires_at<? AND expires_at>? AND (COALESCE(funnel,0)&?)=0",
+        (t - after, t - before, bit)).fetchall()
+
+
+def source_stats():
+    """[(источник, пользователей, взяли пробный, платящих, звёзд, рублей)] по убыванию пользователей."""
+    return _conn.execute(
+        """
+        SELECT src, COUNT(*) AS users, SUM(trial_used) AS trials, SUM(paid) AS paid,
+               SUM(stars) AS stars, SUM(rub) AS rub
+        FROM (
+            SELECT CASE WHEN COALESCE(u.source,'')<>'' THEN u.source
+                        WHEN u.referrer IS NOT NULL THEN 'ref' ELSE '—' END AS src,
+                   u.trial_used AS trial_used,
+                   EXISTS (SELECT 1 FROM payments p WHERE p.user_id=u.id AND p.refunded=0) AS paid,
+                   (SELECT COALESCE(SUM(amount),0) FROM payments p WHERE p.user_id=u.id AND p.refunded=0 AND p.currency='XTR') AS stars,
+                   (SELECT COALESCE(SUM(amount),0) FROM payments p WHERE p.user_id=u.id AND p.refunded=0 AND p.currency='RUB') AS rub
+            FROM users u
+        ) GROUP BY src ORDER BY users DESC
+        """).fetchall()

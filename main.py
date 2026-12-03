@@ -76,6 +76,15 @@ PUBLIC_URL = env("PUBLIC_URL") or (f"https://{env('RAILWAY_PUBLIC_DOMAIN')}" if 
 PORT = int(env("PORT", "8080"))
 
 TRIAL_DAYS = int(env("TRIAL_DAYS", "1"))
+REF_FRIEND_DAYS = int(env("REF_FRIEND_DAYS", "3"))     # сколько дней добавляем к пробному другу по реф-ссылке
+WINBACK_PCT = int(env("WINBACK_PCT", "20"))            # скидка в первом сообщении «вернись»
+WINBACK2_PCT = int(env("WINBACK2_PCT", "30"))          # скидка в последнем сообщении
+FUNNEL = env("FUNNEL", "1") == "1"                     # 0 — выключить автосообщения дожима
+
+
+def trial_days_for(u) -> int:
+    """Пробный период: пришедшим по приглашению друга — дольше."""
+    return TRIAL_DAYS + (REF_FRIEND_DAYS if u and u["referrer"] else 0)
 REF_BONUS_DAYS = int(env("REF_BONUS_DAYS", "7"))
 DEVICES = int(env("DEVICES", "3"))
 SERVER_NAME = env("SERVER_NAME", "🇫🇷 Франция")
@@ -167,10 +176,20 @@ def product(key: str) -> dict | None:
     return None
 
 
+def promo_check(u):
+    """Скидка из сообщений дожима действует ограниченное время — по истечении снимаем её."""
+    if u and (u["promo_until"] or 0) and u["promo_until"] < time.time():
+        db.set_field(u["id"], "promo_code", None)
+        db.set_field(u["id"], "promo_pct", 0)
+        db.set_promo_until(u["id"], 0)
+        u = db.get_user(u["id"])
+    return u
+
+
 def price_for(key: str, uid: int) -> tuple[int, int, int, str | None]:
     """Цена с учётом промокода: (звёзды, рубли, скидка %, код)."""
     p = product(key)
-    u = db.get_user(uid)
+    u = promo_check(db.get_user(uid))
     pct = (u["promo_pct"] or 0) if u and p["kind"] in ("plan", "gift") else 0
     code = u["promo_code"] if pct else None
     return max(1, round(p["stars"] * (100 - pct) / 100)), max(1, round(p["rub"] * (100 - pct) / 100)), pct, code
@@ -444,15 +463,40 @@ async def sync_all_extra_loop():
 SERVER_STATUS: dict[str, dict] = {}
 
 
+_srv_fails: dict[str, int] = {}   # сколько проверок подряд сервер не отвечает
+_srv_alerted: set[str] = set()    # о каких серверах уже написали админу
+
+
 async def servers_status_loop():
+    """Каждую минуту проверяем серверы параллельно. Упал 2 раза подряд — пишем админу
+    и временно не ждём его при выдаче ключей; поднялся — тоже пишем."""
+    async def check(x):
+        t0 = time.perf_counter()
+        try:
+            await asyncio.wait_for(x.inbound(refresh=True), 15)
+            SERVER_STATUS[x.name] = {"ok": True, "ms": round((time.perf_counter() - t0) * 1000), "at": int(time.time())}
+        except Exception as e:
+            SERVER_STATUS[x.name] = {"ok": False, "ms": 0, "at": int(time.time()), "err": (str(e) or repr(e))[:120]}
+
     while True:
-        for x in all_servers():
-            t0 = time.perf_counter()
-            try:
-                await x.inbound(refresh=True)
-                SERVER_STATUS[x.name] = {"ok": True, "ms": round((time.perf_counter() - t0) * 1000), "at": int(time.time())}
-            except Exception as e:
-                SERVER_STATUS[x.name] = {"ok": False, "ms": 0, "at": int(time.time()), "err": str(e)[:120]}
+        servers = all_servers()
+        await asyncio.gather(*(check(x) for x in servers), return_exceptions=True)
+        for x in servers:
+            st = SERVER_STATUS.get(x.name, {})
+            if st.get("ok"):
+                _srv_fails[x.name] = 0
+                if x.name in _srv_alerted:
+                    _srv_alerted.discard(x.name)
+                    await notify_admin(f"✅ Сервер <b>{esc(x.name)}</b> снова работает ({st.get('ms')} мс)")
+            else:
+                _srv_fails[x.name] = _srv_fails.get(x.name, 0) + 1
+                if x in EXTRA_SERVERS:
+                    _link_fail[EXTRA_SERVERS.index(x) + 1] = time.time()
+                if _srv_fails[x.name] >= 2 and x.name not in _srv_alerted:
+                    _srv_alerted.add(x.name)
+                    await notify_admin(f"⚠️ Сервер <b>{esc(x.name)}</b> не отвечает уже 2 минуты\n"
+                                       f"<code>{esc(st.get('err', ''))}</code>"
+                                       + ("\nКлиентам он пока не выдаётся." if x in EXTRA_SERVERS else ""))
         await asyncio.sleep(60)
 
 
@@ -544,7 +588,7 @@ def home_kb(u) -> InlineKeyboardMarkup:
         InlineKeyboardButton(text="📱 Как подключить", callback_data="guide"),
     ])
     if TRIAL_DAYS and u and not u["trial_used"] and not is_active(u):
-        rows.append([InlineKeyboardButton(text=f"🎁 Попробовать бесплатно ({TRIAL_DAYS} дн.)", callback_data="trial")])
+        rows.append([InlineKeyboardButton(text=f"🎁 Попробовать бесплатно ({trial_days_for(u)} дн.)", callback_data="trial")])
     rows.append([
         InlineKeyboardButton(text="🎟 Промокод", callback_data="promo"),
         InlineKeyboardButton(text="🎁 Подарить", callback_data="gift"),
@@ -870,6 +914,15 @@ async def cmd_start(message: Message, command: CommandObject):
     if command.args and command.args.startswith("ref") and command.args[3:].isdigit():
         referrer = int(command.args[3:])
     u, is_new = ensure_user(message.from_user, referrer)
+    if is_new:
+        args = (command.args or "").strip()
+        if args.startswith(("gift_", "promo_")):
+            db.set_source(u["id"], "promo")
+        elif args and not args.startswith("ref"):
+            src = "".join(ch for ch in args.lower() if ch.isalnum() or ch in "_-")[:32]
+            if src:
+                db.set_source(u["id"], src)
+        u = db.get_user(u["id"])
     if command.args and command.args.startswith(("gift_", "promo_")):
         code = command.args.split("_", 1)[1]
         ok, msg = await apply_promo(u["id"], ("GIFT-" + code[5:]) if code.upper().startswith("GIFT-") else code)
@@ -880,10 +933,17 @@ async def cmd_start(message: Message, command: CommandObject):
         if db.get_setting("notify_new", "1") == "1":
             fu = message.from_user
             src = f" · пришёл от <code>{u['referrer']}</code>" if u["referrer"] else ""
+            src += f" · источник: <b>{esc(u['source'])}</b>" if u["source"] else ""
             await notify_admin(
                 f"🆕 Новый пользователь: <b>{esc(fu.full_name)}</b>" + (f" @{esc(fu.username)}" if fu.username else "")
                 + f" <code>{fu.id}</code>{src}\nВсего: {db.stats()['users']}"
             )
+    if is_new and u["referrer"] and REF_FRIEND_DAYS and TRIAL_DAYS and not u["trial_used"]:
+        try:
+            await message.answer(f"🤝 Тебя пригласил друг — пробный период для тебя <b>{trial_days_for(u)} дн.</b> вместо {TRIAL_DAYS}! "
+                                 "Жми «🎁 Попробовать бесплатно» 👇", parse_mode="HTML")
+        except Exception:
+            pass
     if is_new and u["referrer"]:
         try:
             await main_bot.send_message(
@@ -1186,13 +1246,15 @@ async def cb_trial(call: CallbackQuery):
         return await call.answer("Пробный период уже использован 🙂", show_alert=True)
     db.mark(u["id"], "trial_used")
     await call.answer("Активируем…")
-    ok, link = await add_days(u["id"], TRIAL_DAYS)
+    tdays = trial_days_for(u)
+    ok, link = await add_days(u["id"], tdays)
     u = db.get_user(u["id"])
     if ok and link:
         await send_sticker(u["id"], "key")
     if ok and link:
         text = (
-            f"🎁 Пробный период на {TRIAL_DAYS} дн. активирован!\n\n"
+            f"🎁 Пробный период на {tdays} дн. активирован!"
+            + (f" (+{REF_FRIEND_DAYS} дн. за приглашение друга)" if tdays > TRIAL_DAYS else "") + "\n\n"
             f"🔑 Твой ключ (нажми, чтобы скопировать):\n<code>{esc(link)}</code>\n\n"
             "Не знаешь, куда вставить? Жми «Как подключить» 👇"
         )
@@ -1205,7 +1267,7 @@ async def cb_trial(call: CallbackQuery):
 async def cb_ref(call: CallbackQuery):
     u, _ = ensure_user(call.from_user)
     if u["partner_pct"]:
-        share = f"https://t.me/share/url?url={quote(ref_link(u['id']))}&text={quote('Быстрый VPN, которым пользуюсь сам 👇')}"
+        share = f"https://t.me/share/url?url={quote(ref_link(u['id']))}&text={quote(f'Быстрый VPN, которым пользуюсь сам 👇 По моей ссылке +{REF_FRIEND_DAYS} дня к пробному' if REF_FRIEND_DAYS else 'Быстрый VPN, которым пользуюсь сам 👇')}"
         rows = [[InlineKeyboardButton(text="🔗 Поделиться", url=share)]]
         if (u["partner_balance"] or 0) >= PAYOUT_MIN:
             rows.append([InlineKeyboardButton(text=f"💸 Вывести {u['partner_balance']} ₽", callback_data="payout")])
@@ -1213,11 +1275,13 @@ async def cb_ref(call: CallbackQuery):
         return await call.answer()
     text = (
         "🤝 <b>Приглашай друзей — получай дни бесплатно</b>\n\n"
-        f"За каждого друга, который оплатит подписку, ты получишь <b>+{REF_BONUS_DAYS} дн.</b>\n\n"
+        f"За каждого друга, который оплатит подписку, ты получишь <b>+{REF_BONUS_DAYS} дн.</b>\n"
+        + (f"А друг получит <b>+{REF_FRIEND_DAYS} дн.</b> к пробному периоду — ему тоже выгодно 🎁\n\n" if REF_FRIEND_DAYS else "\n")
+        + 
         f"Твоя ссылка:\n<code>{ref_link(u['id'])}</code>\n\n"
         f"Приглашено: <b>{db.count_invited(u['id'])}</b> · бонусных дней: <b>{u['bonus_days']}</b>"
     )
-    share = f"https://t.me/share/url?url={quote(ref_link(u['id']))}&text={quote('Быстрый VPN, которым пользуюсь сам 👇')}"
+    share = f"https://t.me/share/url?url={quote(ref_link(u['id']))}&text={quote(f'Быстрый VPN, которым пользуюсь сам 👇 По моей ссылке +{REF_FRIEND_DAYS} дня к пробному' if REF_FRIEND_DAYS else 'Быстрый VPN, которым пользуюсь сам 👇')}"
     await edit_or_send(call, text, back_kb([InlineKeyboardButton(text="🔗 Поделиться", url=share)]), "ref")
     await call.answer()
 
@@ -1255,6 +1319,8 @@ async def fulfill_payment(uid: int, key: str, amount: int, currency: str, charge
     u0 = db.get_user(uid)
     first_payment = db.paid_count(uid) == 0
     db.add_payment(uid, key, amount, currency, charge_id)
+    db.funnel_reset_after_payment(uid)
+    db.set_promo_until(uid, 0)
     rub_value = amount if currency == "RUB" else round(amount * STAR_RUB) if currency == "XTR" else amount
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="📱 Как подключить", callback_data="guide")],
@@ -1447,7 +1513,7 @@ def admin_kb() -> InlineKeyboardMarkup:
         [b("📈 Доходы", "adm:rev"), b(f"📨 Тикеты ({len(db.tickets_list('open', 99))})", "adm:tickets")],
         [b("🎟 Промокоды", "adm:promos"), b(f"💼 Партнёры" + (f" ({len(db.payouts_open())})" if db.payouts_open() else ""), "adm:partners")],
         [b("📥 Выгрузить CSV", "adm:csv"), b("🖥 Проверить серверы", "adm:srv")],
-        [b("📦 Бэкап базы", "adm:backup")],
+        [b("📦 Бэкап базы", "adm:backup"), b("🎯 Источники", "adm:src")],
         [b(("🔔" if db.get_setting("notify_new", "1") == "1" else "🔕") + " Уведомления о новых", "adm:notify")],
     ])
 
@@ -1927,6 +1993,27 @@ async def adm_pays(call: CallbackQuery):
     await call.message.answer("\n".join(lines), parse_mode="HTML")
 
 
+@admin_r.callback_query(F.data == "adm:src")
+async def adm_sources(call: CallbackQuery):
+    await call.answer()
+    rows = db.source_stats()
+    names = {"—": "без метки", "ref": "от друзей (реф.)", "promo": "по промо/подарку"}
+    lines = []
+    for r in rows:
+        users, trials, paid = r["users"] or 0, r["trials"] or 0, r["paid"] or 0
+        money = (r["rub"] or 0) + round((r["stars"] or 0) * STAR_RUB)
+        conv = f"{round(paid * 100 / users)}%" if users else "0%"
+        lines.append(f"<b>{esc(names.get(r['src'], r['src']))}</b>\n"
+                     f"👤 {users} · 🎁 пробный {trials} · 💰 оплатили {paid} ({conv}) · ≈{money} ₽")
+    example = f"https://t.me/{MAIN_USERNAME}?start=tiktok"
+    await call.message.answer(
+        "🎯 <b>Откуда приходят люди</b>\n\n" + ("\n\n".join(lines) or "Пока пусто")
+        + "\n\n<b>Как сделать метку:</b> добавь к ссылке на бота <code>?start=название</code>, например\n"
+          f"<code>{example}</code>\n<code>https://t.me/{MAIN_USERNAME}?start=kanal_igry</code>\n"
+          "Название — латиница, цифры, _ и -. Считается только у новых пользователей.",
+        parse_mode="HTML", disable_web_page_preview=True)
+
+
 @admin_r.callback_query(F.data == "adm:srv")
 async def adm_srv(call: CallbackQuery):
     await call.answer("Проверяю…")
@@ -2179,6 +2266,88 @@ async def reminders_loop():
 
 
 
+async def give_winback_discount(u, pct: int, hours: int) -> bool:
+    """Персональная скидка на время. Не перебиваем уже действующую скидку побольше."""
+    if (u["promo_pct"] or 0) >= pct and not (u["promo_until"] or 0):
+        return False
+    code = f"COMEBACK{pct}"
+    if not db.promo_get(code):
+        db.promo_create(code, "pct", pct, note="авто: дожим после окончания подписки")
+    db.set_field(u["id"], "promo_code", code)
+    db.set_field(u["id"], "promo_pct", pct)
+    db.set_promo_until(u["id"], int(time.time()) + hours * 3600)
+    return True
+
+
+def _buy_kb(text="🔥 Продлить со скидкой"):
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=text, callback_data="buy")]])
+
+
+async def funnel_loop():
+    """Автосообщения: не взял пробный / пробный кончается / подписка закончилась."""
+    await asyncio.sleep(120)
+    while True:
+        if FUNNEL:
+            try:
+                # 1) зашёл, но не взял пробный: через час, не старше 30 дней
+                if TRIAL_DAYS:
+                    for u in db.funnel_idle(3600, 30 * 86400):
+                        db.funnel_mark(u["id"], db.F_IDLE)
+                        try:
+                            await send_screen(u["id"], "trial",
+                                f"🎁 Ты не забрал свои <b>{trial_days_for(u)} дн.</b> бесплатного VPN!\n\n"
+                                "Без оплаты и без карты — ключ придёт сразу. Одна кнопка 👇",
+                                InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+                                    text=f"🎁 Забрать {trial_days_for(u)} дн. бесплатно", callback_data="trial")]]))
+                        except Exception:
+                            pass
+                        await asyncio.sleep(0.1)
+                # 2) последний день пробного
+                for u in db.funnel_trial_ending(24 * 3600):
+                    db.funnel_mark(u["id"], db.F_TRIAL_END)
+                    try:
+                        await send_screen(u["id"], "plans",
+                            "⏳ <b>Пробный период закончится завтра</b>\n\n"
+                            "Понравилась скорость? Продли сейчас — ключ останется тем же, ничего перенастраивать не надо 👇",
+                            _buy_kb("🔥 Выбрать тариф"))
+                    except Exception:
+                        pass
+                    await asyncio.sleep(0.1)
+                # 3) закончилась сутки назад — скидка на 48 часов
+                for u in db.funnel_expired(db.F_WINBACK1, 20 * 3600, 7 * 86400):
+                    if is_active(u):
+                        continue
+                    db.funnel_mark(u["id"], db.F_WINBACK1)
+                    ok = await give_winback_discount(u, WINBACK_PCT, 48)
+                    try:
+                        await send_screen(u["id"], "plans",
+                            "😔 <b>VPN отключился</b>\n\nСкучаешь по быстрому интернету без ограничений?"
+                            + (f"\n\n🎟 Держи скидку <b>{WINBACK_PCT}%</b> на любой тариф — действует <b>48 часов</b>." if ok else "")
+                            + "\nКлюч останется тем же 👇",
+                            _buy_kb())
+                    except Exception:
+                        pass
+                    await asyncio.sleep(0.1)
+                # 4) через неделю — последнее письмо со скидкой побольше
+                for u in db.funnel_expired(db.F_WINBACK2, 7 * 86400, 30 * 86400):
+                    if is_active(u):
+                        continue
+                    db.funnel_mark(u["id"], db.F_WINBACK2)
+                    ok = await give_winback_discount(db.get_user(u["id"]), WINBACK2_PCT, 72)
+                    try:
+                        await send_screen(u["id"], "plans",
+                            "🦊 <b>Клякс по тебе соскучился</b>\n\n"
+                            + (f"Последнее предложение: скидка <b>{WINBACK2_PCT}%</b> на подписку, действует <b>3 дня</b>." if ok
+                               else "Возвращайся — серверы стали ещё быстрее.")
+                            + " 👇", _buy_kb("🎟 Вернуться со скидкой" if ok else "🔥 Выбрать тариф"))
+                    except Exception:
+                        pass
+                    await asyncio.sleep(0.1)
+            except Exception as e:
+                log.error("funnel: %s", e)
+        await asyncio.sleep(900)
+
+
 # ======================= v2: промокоды, подарки, партнёрка, тикеты =======================
 class UserSG(StatesGroup):
     promo = State()
@@ -2213,6 +2382,7 @@ async def apply_promo(uid: int, code: str) -> tuple[bool, str]:
     if p["kind"] == "pct":
         db.set_field(uid, "promo_code", code)
         db.set_field(uid, "promo_pct", int(p["value"]))
+        db.set_promo_until(uid, 0)
         return True, f"🎟 Промокод <b>{esc(code)}</b> применён: скидка <b>{p['value']}%</b> на следующую оплату подписки!"
     ok, _ = await add_days(uid, int(p["value"]))
     u = db.get_user(uid)
@@ -2764,6 +2934,7 @@ def api_user(request):
 
 
 async def me_payload(u) -> dict:
+    u = promo_check(u)
     active = is_active(u)
     return {
         "id": u["id"],
@@ -2783,7 +2954,7 @@ async def me_payload(u) -> dict:
         "partner": ({"pct": u["partner_pct"], "balance": u["partner_balance"] or 0, "min": PAYOUT_MIN,
                      **db.partner_stats(u["id"])} if u["partner_pct"] else None),
         "trial_available": bool(TRIAL_DAYS and not u["trial_used"] and not active),
-        "trial_days": TRIAL_DAYS,
+        "trial_days": trial_days_for(u),
         "devices": DEVICES,
         "plans": [{"key": k, "name": n, "stars": s, "rub": RUB_PRICES[k], "days": d,
                    "stars_now": price_for(k, u["id"])[0], "rub_now": price_for(k, u["id"])[1]} for k, (n, s, d) in PLANS.items()],
@@ -2868,7 +3039,7 @@ async def api_trial(request):
     if u["trial_used"] or not TRIAL_DAYS:
         return web.json_response({"error": "trial used"}, status=400)
     db.mark(u["id"], "trial_used")
-    await add_days(u["id"], TRIAL_DAYS)
+    await add_days(u["id"], trial_days_for(u))
     return web.json_response(await me_payload(db.get_user(u["id"])))
 
 
@@ -3170,6 +3341,7 @@ async def main():
     dp.include_routers(promo_r, admin_login_r, admin_r, pay_r, main_r, paybot_r)
     await start_api()
     asyncio.create_task(reminders_loop())
+    asyncio.create_task(funnel_loop())
     asyncio.create_task(crypto_loop())
     asyncio.create_task(platega_loop())
     asyncio.create_task(servers_status_loop())
